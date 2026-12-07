@@ -298,6 +298,19 @@ export const layer = HttpApiBuilder.group(
             yield* annotateEnvironmentRequest(args.endpoint.name);
             const request = yield* HttpServerRequest.HttpServerRequest;
             const result = yield* serverAuth.getSessionState(request);
+            if (!result.authenticated) {
+              const session = yield* serverAuth.bootstrapBrowserSession(request);
+              if (session !== undefined) {
+                yield* appendSessionCookie(
+                  request,
+                  sessions.cookieName,
+                  session.sessionToken,
+                  session.response.expiresAt,
+                );
+                yield* appendCredentialResponseHeaders;
+                return { ...session.response, auth: result.auth, sessionId: session.sessionId };
+              }
+            }
             const credential = EnvironmentAuth.selectRequestCredential(
               request,
               sessions.cookieName,

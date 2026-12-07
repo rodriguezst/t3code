@@ -345,6 +345,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         staticDir: undefined,
         devUrl: new URL("http://127.0.0.1:4173"),
         noBrowser: true,
+        disablePairing: false,
         startupPresentation: "browser",
         desktopBootstrapToken: "desktop-token",
         autoBootstrapProjectFromCwd: true,
@@ -409,6 +410,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         staticDir: resolved.staticDir,
         devUrl: undefined,
         noBrowser: true,
+        disablePairing: false,
         startupPresentation: "headless",
         desktopBootstrapToken: undefined,
         autoBootstrapProjectFromCwd: false,
@@ -434,6 +436,43 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     tailscaleServePort: Option.none<number>(),
     lan: Option.none<boolean>(),
   });
+
+  it.effect.each([
+    { mode: undefined, flag: undefined, env: undefined, expected: false },
+    { mode: "web", flag: undefined, env: "true", expected: true },
+    { mode: "web", flag: false, env: "true", expected: false },
+    { mode: "web", flag: true, env: "false", expected: true },
+    { mode: "desktop", flag: undefined, env: "true", expected: false },
+    { mode: "desktop", flag: true, env: "false", expected: false },
+  ] as const)(
+    "resolves disablePairing with secure defaults and web-only CLI precedence (%j)",
+    ({ mode, flag, env, expected }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-disable-pairing-" });
+        const config = yield* resolveServerConfig(
+          {
+            ...minimalWebFlags(baseDir),
+            mode: Option.fromUndefinedOr(mode),
+            disablePairing: Option.fromUndefinedOr(flag),
+          },
+          Option.none(),
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              NetService.layer,
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: env === undefined ? {} : { T3CODE_DISABLE_PAIRING: env },
+                }),
+              ),
+            ),
+          ),
+        );
+        expect(config.mode).toBe(mode ?? "web");
+        expect(config.disablePairing).toBe(expected);
+      }),
+  );
 
   it.effect("binds, selects a port for and announces 127.0.0.1 when the host is localhost", () =>
     Effect.gen(function* () {

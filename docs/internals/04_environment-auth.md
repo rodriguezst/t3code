@@ -43,6 +43,12 @@ model.
 
 ## Non-standard principals
 
+- **Reverse-proxy browser bootstrap.** The explicit web-only `disablePairing`
+  process option delegates admission to an authenticating proxy, not to forwarded
+  identity headers. The auth policy is `unsafe-no-auth`, which managed policies
+  refuse. Bootstrap retains browser-origin checks and never falls back from an
+  explicit Authorization/DPoP credential. Its tagged cookie sessions use ordinary
+  HTTP/WS scope and revocation enforcement and are rejected when the option is off.
 - **Guest links are not sessions.** [GuestShareService](../../apps/server/src/guest/GuestShareService.ts)
   issues HMAC tokens bound to one share in the thread projection—never `SessionStore` rows—so no
   RPC, WebSocket, or MCP route can accept one. Closing, replacing, or archiving the share revokes

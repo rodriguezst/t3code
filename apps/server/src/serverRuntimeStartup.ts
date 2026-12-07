@@ -53,7 +53,11 @@ import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { getServerOwners } from "./telemetry/Identify.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
-import { headlessServeOutput, resolveLocalOrigin } from "./startupAccess.ts";
+import {
+  headlessServeOutput,
+  PAIRING_DISABLED_WARNING,
+  resolveLocalOrigin,
+} from "./startupAccess.ts";
 
 export class ServerRuntimeStartupError extends Schema.TaggedError<ServerRuntimeStartupError>()(
   "ServerRuntimeStartupError",
@@ -363,7 +367,13 @@ export const maybeOpenBrowser = Effect.fn("serverRuntimeStartup.maybeOpenBrowser
   yield* externalLauncher.launchBrowser(target).pipe(
     // A failed launch records its command line on the span, so this call stays out of traces.
     Effect.withTracerEnabled(false),
-    Effect.catch(() => logBrowserAutoOpenUnavailable),
+    Effect.catch(() =>
+      serverConfig.mode === "web" && serverConfig.disablePairing
+        ? Effect.logInfo("browser auto-open unavailable", {
+            hint: "Open the server address in your browser.",
+          })
+        : logBrowserAutoOpenUnavailable,
+    ),
   );
 });
 
@@ -382,8 +392,12 @@ export const openStartupBrowser = Effect.gen(function* () {
   const target =
     serverConfig.devUrl?.toString() ?? resolveLocalOrigin(serverConfig.host, serverConfig.port);
   if (serverConfig.mode !== "desktop") {
-    const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
-    yield* announceStartupPairingUrl(yield* serverAuth.issueStartupPairingUrl(target));
+    if (serverConfig.disablePairing) {
+      yield* Effect.logWarning(PAIRING_DISABLED_WARNING);
+    } else {
+      const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+      yield* announceStartupPairingUrl(yield* serverAuth.issueStartupPairingUrl(target));
+    }
   }
   yield* runStartupPhase("browser.open", maybeOpenBrowser(target));
 });

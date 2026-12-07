@@ -315,7 +315,10 @@ function isTransportError(error: unknown): boolean {
 
 async function bootstrapServerAuth(urlCredential: string | null): Promise<ServerAuthGateState> {
   const currentSession = await fetchSessionState();
-  if (currentSession.authenticated && !urlCredential) {
+  if (
+    currentSession.authenticated &&
+    (!urlCredential || currentSession.auth.policy === "unsafe-no-auth")
+  ) {
     return { status: "authenticated" };
   }
 
@@ -366,6 +369,11 @@ export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGat
   }
   if (explicitPairingRequested) {
     const currentSession = await fetchSessionState();
+    if (currentSession.authenticated && currentSession.auth.policy === "unsafe-no-auth") {
+      explicitPairingRequested = false;
+      stripPairingTokenFromUrl();
+      return { status: "authenticated" };
+    }
     return { status: "requires-auth", auth: currentSession.auth };
   }
 

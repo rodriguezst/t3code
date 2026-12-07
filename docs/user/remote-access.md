@@ -60,6 +60,41 @@ On web and desktop with 2+ connected machines, enable **Settings → Environment
 
 T3 Code learns which machines stay online. A machine that is online less than 22 hours on most days, such as a laptop, counts as often offline after two days of use. While another machine is connected or connecting, mobile loads without waiting for it and does not report it as failing to connect. Load balancing picks it only when no other machine can take the thread, also while it is online. There is no setting.
 
+## Deploy behind an authenticating reverse proxy
+
+For the self-hosted web app, you can let a reverse proxy handle login instead of
+T3 Code device pairing:
+
+```sh
+t3 serve --host 127.0.0.1 --disable-pairing
+```
+
+Or set `T3CODE_DISABLE_PAIRING=true` in the server's environment. Pairing stays
+enabled by default. CLI flags override the environment variable, including
+`--disable-pairing false`. This option applies only to web mode; desktop hosts
+keep pairing enabled. Any installed [managed policy](./managed-policy.md) disallows
+this `unsafe-no-auth` mode, even if the policy sets no limits.
+
+Open the web app at your proxy's URL, not `app.t3.codes`. T3 Code issues browser
+cookie sessions automatically after the proxy admits the request, without a
+pairing code. Proxy login grants full access to the shared environment, including
+agents, terminals, and files as the server's OS user. It does not provide
+multi-user isolation.
+
+**The proxy must authenticate the entire site, including every API path and
+WebSocket upgrade.** Bind the backend to loopback as above, or a private network
+reachable only by the proxy; never expose its port directly. Avoid T3 Connect,
+Tailscale Serve, tunnels, or port forwarding that bypass the authenticating proxy.
+Forward the original `Host` / `X-Forwarded-Host` and `X-Forwarded-Proto` correctly so
+the web app and API remain same-origin. After performing its own authentication,
+the proxy must clear upstream `Authorization` and `DPoP` headers (for example,
+`proxy_set_header Authorization "";` for nginx Basic Auth); requests carrying those
+credentials do not receive an automatic browser session.
+
+To restore pairing, remove the flag and unset `T3CODE_DISABLE_PAIRING` (or set it
+to `false`), then restart the server. Automatically issued sessions and their
+WebSocket tickets become invalid; pair those devices normally to reconnect.
+
 ## Desktop-managed SSH
 
 In the desktop app, open **Settings → Environments → Add environment → SSH** and enter a host or SSH alias (e.g. `user@example.com`). T3 Code downloads its runtime to `~/.t3/runtime` on the Linux or Apple Silicon macOS host, starts or reuses a server, and manages port forwarding automatically.

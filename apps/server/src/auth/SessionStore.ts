@@ -488,6 +488,8 @@ export class SessionStore extends Context.Service<
   }
 >()("t3/auth/SessionStore") {}
 
+export const REVERSE_PROXY_SESSION_SUBJECT = "reverse-proxy-browser";
+
 const SIGNING_SECRET_NAME = "server-signing-key";
 const DEFAULT_SESSION_TTL = Duration.days(30);
 const DEFAULT_WEBSOCKET_TOKEN_TTL = Duration.minutes(5);
@@ -900,7 +902,11 @@ const make = Effect.gen(function* () {
             (cause) => new SessionCredentialVerificationError({ sessionId: claims.sid, cause }),
           ),
         );
-      if (Option.isNone(row)) {
+      if (
+        Option.isNone(row) ||
+        (row.value.subject === REVERSE_PROXY_SESSION_SUBJECT &&
+          !(serverConfig.mode === "web" && serverConfig.disablePairing))
+      ) {
         return yield* new UnknownSessionTokenError({ sessionId: claims.sid });
       }
       if (row.value.revokedAt !== null) {
@@ -1125,7 +1131,11 @@ const make = Effect.gen(function* () {
           (cause) => new WebSocketTokenVerificationError({ sessionId: claims.sid, cause }),
         ),
       );
-    if (Option.isNone(row)) {
+    if (
+      Option.isNone(row) ||
+      (row.value.subject === REVERSE_PROXY_SESSION_SUBJECT &&
+        !(serverConfig.mode === "web" && serverConfig.disablePairing))
+    ) {
       return yield* new UnknownWebSocketSessionError({ sessionId: claims.sid });
     }
     if (row.value.expiresAt.epochMilliseconds <= observedAt.epochMilliseconds) {

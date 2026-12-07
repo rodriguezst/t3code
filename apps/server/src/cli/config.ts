@@ -59,6 +59,12 @@ const noBrowserFlag = Flag.Boolean("no-browser").pipe(
   Flag.withDescription("Disable automatic browser opening."),
   Flag.optional,
 );
+const disablePairingFlag = Flag.Boolean("disable-pairing").pipe(
+  Flag.withDescription(
+    "Disable device pairing in web mode behind an authenticating reverse proxy (equivalent to T3CODE_DISABLE_PAIRING).",
+  ),
+  Flag.optional,
+);
 const bootstrapFdFlag = Flag.Int("bootstrap-fd").pipe(
   Flag.withSchema(Schema.Int),
   Flag.withDescription("Read one-time bootstrap secrets from the given file descriptor."),
@@ -154,6 +160,7 @@ const EnvServerConfig = Config.all({
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
+  disablePairing: Config.Boolean("T3CODE_DISABLE_PAIRING").pipe(Config.withDefault(false)),
   bootstrapFd: Config.Int("T3CODE_BOOTSTRAP_FD").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
@@ -205,6 +212,7 @@ export interface CliServerFlags {
   readonly cwd: Option.Option<string>;
   readonly devUrl: Option.Option<URL>;
   readonly noBrowser: Option.Option<boolean>;
+  readonly disablePairing?: Option.Option<boolean>;
   readonly bootstrapFd: Option.Option<number>;
   readonly autoBootstrapProjectFromCwd: Option.Option<boolean>;
   readonly logWebSocketEvents: Option.Option<boolean>;
@@ -240,6 +248,7 @@ export const sharedServerCommandFlags = {
   ),
   devUrl: devUrlFlag,
   noBrowser: noBrowserFlag,
+  disablePairing: disablePairingFlag,
   bootstrapFd: bootstrapFdFlag,
   autoBootstrapProjectFromCwd: autoBootstrapProjectFromCwdFlag,
   logWebSocketEvents: logWebSocketEventsFlag,
@@ -300,6 +309,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     cwd: flags.cwd ?? Option.none(),
     devUrl: flags.devUrl ?? Option.none(),
     noBrowser: flags.noBrowser ?? Option.none(),
+    disablePairing: flags.disablePairing ?? Option.none(),
     bootstrapFd: flags.bootstrapFd ?? Option.none(),
     autoBootstrapProjectFromCwd: flags.autoBootstrapProjectFromCwd ?? Option.none(),
     logWebSocketEvents: flags.logWebSocketEvents ?? Option.none(),
@@ -389,6 +399,8 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     ),
     () => mode === "desktop",
   );
+  const disablePairing =
+    mode === "web" && Option.getOrElse(normalizedFlags.disablePairing, () => env.disablePairing);
   const desktopBootstrapToken = bootstrap?.desktopBootstrapToken;
   const desktopBootstrapSecret = bootstrap?.desktopBootstrapSecret;
   const desktopReadinessSecret = bootstrap?.desktopReadinessSecret;
@@ -546,6 +558,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     ...(devAuthToken === undefined ? {} : { devAuthToken }),
     devAllowedOrigins: env.devAllowedOrigins,
     noBrowser,
+    disablePairing,
     startupPresentation,
     desktopBootstrapToken,
     ...(desktopBootstrapSecret === undefined ? {} : { desktopBootstrapSecret }),

@@ -4,6 +4,8 @@ import {
   AuthTokenExchangeGrantType,
   AuthEnvironmentBootstrapTokenType,
   AuthAccessTokenType,
+  AuthAdministrativeClientScopes,
+  authScopeResponse,
   EnvironmentHttpApi,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
@@ -32,39 +34,56 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 const DEV_TOKEN = "reusable-dev-auth-token-that-is-long-enough";
 class AuthTestApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.auth) {}
 
-const layerConfig = Layer.effect(
-  ServerConfig.ServerConfig,
-  Effect.gen(function* () {
-    const config = yield* ServerConfig.ServerConfig;
-    return {
-      ...config,
-      mode: "web",
-      devUrl: new URL("http://127.0.0.1:5173"),
-      devAuthToken: Redacted.make(DEV_TOKEN),
-    } satisfies ServerConfig.ServerConfig["Service"];
-  }),
-).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-auth-http-test-" })));
+const makeLayerRoutes = (overrides?: Partial<ServerConfig.ServerConfig["Service"]>) => {
+  const layerConfig = Layer.effect(
+    ServerConfig.ServerConfig,
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      return {
+        ...config,
+        mode: "web",
+        devUrl: new URL("http://127.0.0.1:5173"),
+        devAuthToken: Redacted.make(DEV_TOKEN),
+        ...overrides,
+      } satisfies ServerConfig.ServerConfig["Service"];
+    }),
+  ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-auth-http-test-" })));
 
-const layerEnvironmentAuth = EnvironmentAuth.layer.pipe(
-  Layer.provide(ManagedPolicy.layerTest()),
-  Layer.provide(SqlitePersistence.layerMemory),
-  Layer.provide(ServerSecretStore.layer),
-  Layer.provide(ServerEnvironment.layerIdentity),
-  Layer.provide(layerConfig),
-);
-const layerRoutes = HttpApiBuilder.layer(AuthTestApi).pipe(
-  Layer.provide(AuthHttp.layer),
-  Layer.provide(AuthHttp.layerAuthenticatedAuth),
-  Layer.provideMerge(layerEnvironmentAuth),
-  Layer.provide(layerConfig),
-  Layer.provideMerge(
-    HttpPlatform.layer.pipe(
-      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      Layer.provideMerge(Etag.layerWeak),
+  const layerEnvironmentAuth = EnvironmentAuth.layer.pipe(
+    Layer.provide(ManagedPolicy.layerTest()),
+    Layer.provide(SqlitePersistence.layerMemory),
+    Layer.provide(ServerSecretStore.layer),
+    Layer.provide(ServerEnvironment.layerIdentity),
+    Layer.provide(layerConfig),
+  );
+  return HttpApiBuilder.layer(AuthTestApi).pipe(
+    Layer.provide(AuthHttp.layer),
+    Layer.provide(AuthHttp.layerAuthenticatedAuth),
+    Layer.provideMerge(layerEnvironmentAuth),
+    Layer.provide(layerConfig),
+    Layer.provideMerge(
+      HttpPlatform.layer.pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provideMerge(Etag.layerWeak),
+      ),
     ),
-  ),
-  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-);
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+};
+const layerRoutes = makeLayerRoutes();
+
+const makeRequestContext = Effect.gen(function* () {
+  const random = yield* SecureRandom.SecureRandom;
+  return Context.make(SecureRandom.SecureRandom, random).pipe(
+    Context.add(ServerSecretStore.ServerSecretStore, {
+      get: () => Effect.succeedNone,
+      set: () => Effect.void,
+      create: () => Effect.void,
+      getOrCreateRandom: () => Effect.die("Not used by these routes."),
+      remove: () => Effect.void,
+    }),
+  );
+});
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const postJson = (path: string, body: unknown, headers?: Readonly<Record<string, string>>) =>
@@ -76,17 +95,7 @@ const postJson = (path: string, body: unknown, headers?: Readonly<Record<string,
 
 it.effect("sets the selected browser session cookies through the HTTP route", () =>
   Effect.gen(function* () {
-    const random = yield* SecureRandom.SecureRandom;
-    const unusedSecretStore = ServerSecretStore.ServerSecretStore.of({
-      get: () => Effect.succeedNone,
-      set: () => Effect.void,
-      create: () => Effect.void,
-      getOrCreateRandom: () => Effect.die("Not used by these routes."),
-      remove: () => Effect.void,
-    });
-    const requestContext = Context.make(SecureRandom.SecureRandom, random).pipe(
-      Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
-    );
+    const requestContext = yield* makeRequestContext;
     return yield* Effect.acquireUseRelease(
       Effect.sync(
         () =>
@@ -171,6 +180,89 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
         Effect.promise(() => Promise.all([environmentA.dispose(), environmentB.dispose()])),
     );
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "establishes and repairs secure proxy browser sessions without opening protected routes",
+  () =>
+    Effect.gen(function* () {
+      const requestContext = yield* makeRequestContext;
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() =>
+          HttpRouter.toWebHandler(
+            makeLayerRoutes({
+              disablePairing: true,
+              devUrl: undefined,
+              devAuthToken: undefined,
+            }),
+            { disableLogger: true },
+          ),
+        ),
+        (environment) =>
+          Effect.promise(async () => {
+            const proxyHeaders = {
+              host: "127.0.0.1",
+              origin: "https://code.example.test",
+              "x-forwarded-host": "code.example.test",
+              "x-forwarded-proto": "https",
+            };
+            const sessionRequest = (cookie?: string) =>
+              new Request("http://127.0.0.1/api/auth/session", {
+                headers: { ...proxyHeaders, ...(cookie === undefined ? {} : { cookie }) },
+              });
+            const response = await environment.handler(sessionRequest(), requestContext);
+            expect(response.status).toBe(200);
+            const initial = (await response.json()) as { sessionId: string };
+            expect(initial).toMatchObject({
+              authenticated: true,
+              auth: { policy: "unsafe-no-auth", bootstrapMethods: [] },
+              ...authScopeResponse(AuthAdministrativeClientScopes),
+              sessionMethod: "browser-session-cookie",
+              sessionId: expect.any(String),
+            });
+            expect(response.headers.get("cache-control")).toBe("no-store");
+            expect(response.headers.get("pragma")).toBe("no-cache");
+            const cookies = response.headers.getSetCookie();
+            expect(cookies).toHaveLength(1);
+            expect(cookies[0]).toContain("HttpOnly");
+            expect(cookies[0]).toContain("SameSite=Lax");
+            expect(cookies[0]).toMatch(/;\s*Secure/i);
+            const cookie = cookies[0]!.split(";", 1)[0]!;
+            const reused = await environment.handler(sessionRequest(cookie), requestContext);
+            expect(await reused.json()).toMatchObject({
+              authenticated: true,
+              sessionId: initial.sessionId,
+            });
+            expect(reused.headers.getSetCookie()).toEqual([]);
+
+            const ticket = await environment.handler(
+              postJson("/api/auth/websocket-ticket/rpc", {}, { ...proxyHeaders, cookie }),
+              requestContext,
+            );
+            expect(ticket.status).toBe(200);
+            expect(await ticket.json()).toMatchObject({ ticket: expect.any(String) });
+            const unpairedTicket = await environment.handler(
+              postJson("/api/auth/websocket-ticket/rpc", {}, proxyHeaders),
+              requestContext,
+            );
+            expect(unpairedTicket.status).toBe(401);
+
+            const repaired = await environment.handler(
+              sessionRequest(`${cookie.split("=", 1)[0]}=stale`),
+              requestContext,
+            );
+            const replacement = (await repaired.json()) as { sessionId: string };
+            expect(replacement).toMatchObject({
+              authenticated: true,
+              sessionId: expect.any(String),
+            });
+            expect(replacement.sessionId).not.toBe(initial.sessionId);
+            expect(repaired.headers.getSetCookie()).toHaveLength(1);
+            expect(repaired.headers.get("cache-control")).toBe("no-store");
+          }),
+        (environment) => Effect.promise(() => environment.dispose()),
+      );
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 // The web handler runs on its own runtime, so proofs need wall-clock time.

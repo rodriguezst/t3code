@@ -136,7 +136,7 @@ describe("closeNonPrivateNetworkConnections", () => {
 });
 
 describe("headlessServeOutput", () => {
-  const output = (serviceManaged: boolean) =>
+  const output = (serviceManaged: boolean, disablePairing = false) =>
     Effect.gen(function* () {
       let issued = 0;
       const text = yield* headlessServeOutput({ serviceManaged }).pipe(
@@ -156,7 +156,16 @@ describe("headlessServeOutput", () => {
             Layer.mock(HttpServer.HttpServer)({
               address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3773),
             }),
-            ServerConfig.layerTest(process.cwd(), { prefix: "t3code-startup-access-test-" }).pipe(
+            Layer.effect(
+              ServerConfig.ServerConfig,
+              Effect.gen(function* () {
+                const config = yield* ServerConfig.ServerConfig;
+                return { ...config, disablePairing };
+              }),
+            ).pipe(
+              Layer.provide(
+                ServerConfig.layerTest(process.cwd(), { prefix: "t3code-startup-access-test-" }),
+              ),
               Layer.provide(NodeServices.layer),
             ),
           ),
@@ -164,6 +173,20 @@ describe("headlessServeOutput", () => {
       );
       return { text, issued };
     });
+
+  it.effect.each([false, true])(
+    "never issues pairing credentials with pairing disabled (service: %s)",
+    (serviceManaged) =>
+      Effect.gen(function* () {
+        const { text, issued } = yield* output(serviceManaged, true);
+        expect(issued).toBe(0);
+        expect(text).toContain("WARNING: Pairing is disabled.");
+        expect(text).toContain("Connection string: http://127.0.0.1:3773");
+        expect(text).not.toContain("FIXTURECODE1");
+        expect(text).not.toContain("t3 pair");
+        expect(text).not.toContain("App link:");
+      }),
+  );
 
   it.effect("prints pairing details for a server run in a terminal", () =>
     Effect.gen(function* () {

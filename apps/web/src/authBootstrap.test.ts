@@ -274,6 +274,44 @@ describe("resolveInitialServerAuthGateState", () => {
     },
   );
 
+  it.each(["/pair#token=stale-token", "/?token=stale-token"])(
+    "uses the proxy session instead of stale pairing credentials at %s",
+    async (path) => {
+      const testApi = await installAuthApi({
+        session: () =>
+          authenticatedSession({
+            ...LOOPBACK_AUTH,
+            policy: "unsafe-no-auth",
+            bootstrapMethods: [],
+          }),
+        browserSession: () =>
+          Effect.fail(
+            new EnvironmentAuthInvalidError({
+              code: "auth_invalid",
+              reason: "invalid_credential",
+              traceId: "trace-stale-url-credential",
+            }),
+          ),
+      });
+      const testWindow = installTestBrowser("http://localhost/");
+      const { resolveInitialServerAuthGateState } = await import("./environments/primary");
+      await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+        status: "authenticated",
+      });
+
+      testWindow.location = new URL(path, testWindow.location);
+      await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+        status: "authenticated",
+      });
+      expect(testWindow.location.hash).toBe("");
+      expect(testWindow.location.search).toBe("");
+      await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+        status: "authenticated",
+      });
+      expect(testApi.calls.browserSession).toEqual([]);
+    },
+  );
+
   it.each([false])("keeps rejected replacement pairing open when cached=%s", async (cached) => {
     const existingSession = {
       ...authenticatedSession(LOOPBACK_AUTH),

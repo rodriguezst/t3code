@@ -20,8 +20,9 @@ export class EnvironmentAuthPolicy extends Context.Service<
 
 /** The auth policy a server started with `config` runs under. */
 export function resolveServerAuthPolicy(
-  config: Pick<ServerConfig.ServerConfig["Service"], "mode" | "host">,
+  config: Pick<ServerConfig.ServerConfig["Service"], "mode" | "host" | "disablePairing">,
 ): ServerAuthPolicy {
+  if (config.mode === "web" && config.disablePairing) return "unsafe-no-auth";
   if (isRemoteReachableHost(config.host)) return "remote-reachable";
   return config.mode === "desktop" ? "desktop-managed-local" : "loopback-browser";
 }
@@ -33,11 +34,13 @@ export const make = Effect.gen(function* () {
   const policy = resolveServerAuthPolicy(config);
 
   const bootstrapMethods: ServerAuthDescriptor["bootstrapMethods"] =
-    policy === "desktop-managed-local"
-      ? ["desktop-bootstrap"]
-      : config.mode === "desktop" && policy === "remote-reachable"
-        ? ["desktop-bootstrap", "one-time-token"]
-        : ["one-time-token"];
+    policy === "unsafe-no-auth"
+      ? []
+      : policy === "desktop-managed-local"
+        ? ["desktop-bootstrap"]
+        : config.mode === "desktop" && policy === "remote-reachable"
+          ? ["desktop-bootstrap", "one-time-token"]
+          : ["one-time-token"];
 
   const descriptor: ServerAuthDescriptor = {
     policy,

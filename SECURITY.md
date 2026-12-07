@@ -71,6 +71,13 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
 
 ## Intended, not vulnerabilities
 
+- `--disable-pairing` / `T3CODE_DISABLE_PAIRING=true` explicitly delegates web
+  browser admission to an authenticating reverse proxy. Eligible same-origin
+  browsers receive a full-scope cookie session without a pairing credential.
+  Every route and WebSocket upgrade must pass through that proxy; direct backend
+  access grants control of the environment. Desktop and managed-policy hosts
+  cannot use this mode. Removing the option and restarting rejects these automatic
+  sessions and their WebSocket tickets.
 - A full-scope session gives a shell. Leaking its token is serious, but the bug
   is the leak, not the shell. The same applies to a narrow session holding
   `terminal:operate` or `orchestration:operate`: reaching via another route

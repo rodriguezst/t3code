@@ -30,6 +30,29 @@ const layerEnvironmentAuthPolicy = (overrides?: Partial<ServerConfig.ServerConfi
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
   "EnvironmentAuthPolicy.layer",
   (it) => {
+    it.effect.each([
+      { mode: "web", expected: "unsafe-no-auth", bootstrapMethods: [] },
+      {
+        mode: "desktop",
+        expected: "remote-reachable",
+        bootstrapMethods: ["desktop-bootstrap", "one-time-token"],
+      },
+    ] as const)(
+      "keeps disablePairing web-only for remote-reachable $mode hosts",
+      ({ mode, expected, bootstrapMethods }) =>
+        Effect.gen(function* () {
+          const policy = yield* EnvironmentAuthPolicy.EnvironmentAuthPolicy;
+          expect(yield* policy.getDescriptor()).toMatchObject({
+            policy: expected,
+            bootstrapMethods,
+          });
+        }).pipe(
+          Effect.provide(
+            layerEnvironmentAuthPolicy({ mode, host: "0.0.0.0", disablePairing: true }),
+          ),
+        ),
+    );
+
     it.effect("uses remote-reachable policy for desktop mode when bound beyond loopback", () =>
       Effect.gen(function* () {
         const policy = yield* EnvironmentAuthPolicy.EnvironmentAuthPolicy;

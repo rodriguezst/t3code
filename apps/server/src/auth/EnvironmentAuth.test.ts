@@ -1,12 +1,18 @@
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { AuthAdministrativeClientScopes, connectDeviceVerificationCode } from "@t3tools/contracts";
+import {
+  AuthAdministrativeClientScopes,
+  authScopeResponse,
+  connectDeviceVerificationCode,
+  type ManagedPolicyDocument,
+} from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 import * as ServerConfig from "../config.ts";
 import { makeDpopKey } from "./dpop.testkit.ts";
@@ -34,9 +40,12 @@ const layerServerConfig = (overrides?: Partial<ServerConfig.ServerConfig["Servic
     }),
   ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-auth-server-test-" })));
 
-const layerEnvironmentAuth = (overrides?: Partial<ServerConfig.ServerConfig["Service"]>) =>
+const layerEnvironmentAuth = (
+  overrides?: Partial<ServerConfig.ServerConfig["Service"]>,
+  managedPolicy?: ManagedPolicyDocument,
+) =>
   EnvironmentAuth.layer.pipe(
-    Layer.provide(ManagedPolicy.layerTest()),
+    Layer.provide(ManagedPolicy.layerTest(managedPolicy)),
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provide(ServerSecretStore.layer),
     Layer.provide(ServerEnvironment.layerIdentity),
@@ -78,6 +87,113 @@ const requestMetadata = {
 it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
   "EnvironmentAuth.layer",
   (it) => {
+    it.effect(
+      "bootstraps proxy browsers without bypassing credentials, origins or socket ticket audiences",
+      () =>
+        Effect.gen(function* () {
+          const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+          const sessions = yield* SessionStore.SessionStore;
+          const origin = "http://127.0.0.1:13773";
+          const request = (headers: Record<string, string> = {}) =>
+            HttpServerRequest.fromWeb(
+              new Request(`${origin}/api/auth/session`, {
+                headers: { host: "127.0.0.1:13773", origin, ...headers },
+              }),
+            );
+          for (const deniedRequest of [
+            request({ authorization: "Bearer invalid" }),
+            request({ dpop: "invalid-proof" }),
+            request({ origin: "http://127.0.0.1:3000" }),
+          ]) {
+            expect(yield* serverAuth.bootstrapBrowserSession(deniedRequest)).toBeUndefined();
+          }
+          expect(yield* serverAuth.listSessions()).toEqual([]);
+          expect(
+            (yield* serverAuth.authenticateHttpRequest(request()).pipe(Effect.flip))._tag,
+          ).toBe("ServerAuthMissingCredentialError");
+          expect(
+            (yield* serverAuth.createBrowserSession("invalid", requestMetadata).pipe(Effect.flip))
+              ._tag,
+          ).toBe("ServerAuthInvalidCredentialError");
+
+          const bootstrap = yield* serverAuth.bootstrapBrowserSession(request());
+          expect(bootstrap).toBeDefined();
+          expect(bootstrap!.response).toMatchObject({
+            authenticated: true,
+            ...authScopeResponse(AuthAdministrativeClientScopes),
+            sessionMethod: "browser-session-cookie",
+          });
+          const cookieRequest = request({
+            cookie: `${sessions.cookieName}=${bootstrap!.sessionToken}`,
+          });
+          const authenticated = yield* serverAuth.authenticateHttpRequest(cookieRequest);
+          expect(authenticated).toMatchObject({
+            sessionId: bootstrap!.sessionId,
+            subject: SessionStore.REVERSE_PROXY_SESSION_SUBJECT,
+            method: "browser-session-cookie",
+            scopes: AuthAdministrativeClientScopes,
+          });
+          expect(yield* serverAuth.getSessionState(cookieRequest)).toMatchObject({
+            authenticated: true,
+            sessionId: bootstrap!.sessionId,
+            ...authScopeResponse(AuthAdministrativeClientScopes),
+          });
+          expect(yield* serverAuth.authenticateWebSocketUpgrade(cookieRequest, "rpc")).toEqual(
+            authenticated,
+          );
+          const ticket = yield* serverAuth.issueWebSocketTicket(authenticated, { use: "rpc" });
+          const ticketRequest = HttpServerRequest.fromWeb(
+            new Request(
+              `${origin}/ws?wsTicket=${encodeURIComponent(Redacted.value(ticket.ticket))}`,
+            ),
+          );
+          expect(yield* serverAuth.authenticateWebSocketUpgrade(ticketRequest, "rpc")).toEqual(
+            authenticated,
+          );
+          expect(
+            (yield* serverAuth
+              .authenticateWebSocketUpgrade(ticketRequest, "media")
+              .pipe(Effect.flip))._tag,
+          ).toBe("ServerAuthInvalidCredentialError");
+          expect(yield* serverAuth.listPairingLinks()).toEqual([]);
+          for (const existing of [
+            yield* sessions.issue({ subject: "mcp-client", method: "bearer-access-token" }),
+            yield* sessions.issue({
+              subject: "one-time-token",
+              method: "dpop-access-token",
+              proofKeyThumbprint: "bound-key",
+            }),
+          ]) {
+            const rejectedCookie = request({ cookie: `${sessions.cookieName}=${existing.token}` });
+            expect(yield* serverAuth.getSessionState(rejectedCookie)).toMatchObject({
+              authenticated: false,
+            });
+            expect(yield* serverAuth.bootstrapBrowserSession(rejectedCookie)).toBeUndefined();
+          }
+        }).pipe(Effect.provide(layerEnvironmentAuth({ disablePairing: true }))),
+    );
+
+    it.effect.each([
+      { name: "ordinary pairing", config: { disablePairing: false }, managedPolicy: undefined },
+      {
+        name: "desktop",
+        config: { mode: "desktop", disablePairing: true },
+        managedPolicy: undefined,
+      },
+      {
+        name: "managed installations",
+        config: { disablePairing: true },
+        managedPolicy: { schemaVersion: 1, organization: "Example" },
+      },
+    ] as const)("never auto-issues browser sessions for $name", ({ config, managedPolicy }) =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const request = HttpServerRequest.fromWeb(new Request("http://127.0.0.1/api/auth/session"));
+        expect(yield* serverAuth.bootstrapBrowserSession(request)).toBeUndefined();
+        expect(yield* serverAuth.listSessions()).toEqual([]);
+      }).pipe(Effect.provide(layerEnvironmentAuth(config, managedPolicy))),
+    );
+
     it.effect("exchanges the reusable dev token for a local scoped OAuth session", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -969,7 +1085,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           session.sessionId,
         );
       }).pipe(
-        Effect.provide(layerEnvironmentAuth({ desktopBootstrapToken: "desktop-bootstrap-token" })),
+        Effect.provide(
+          layerEnvironmentAuth({
+            desktopBootstrapToken: "desktop-bootstrap-token",
+            disablePairing: true,
+          }),
+        ),
       ),
     );
 

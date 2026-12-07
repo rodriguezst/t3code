@@ -319,6 +319,64 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
     }),
   );
 
+  it.effect.each([
+    { mode: "web", disablePairing: false, allowed: false },
+    { mode: "desktop", disablePairing: true, allowed: false },
+    { mode: "web", disablePairing: true, allowed: true },
+  ] as const)(
+    "accepts automatic proxy sessions and tickets only in opted-in web mode (%j)",
+    ({ mode, disablePairing, allowed }) =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+        const proxy = yield* sessions.issue({
+          subject: SessionStore.REVERSE_PROXY_SESSION_SUBJECT,
+          method: "browser-session-cookie",
+          scopes: ["orchestration:read", "access:write"],
+        });
+        const proxyTicket = yield* sessions.issueWebSocketToken(proxy.sessionId, {
+          audience: "rpc",
+        });
+        const paired = yield* sessions.issue({ subject: "one-time-token" });
+        const pairedTicket = yield* sessions.issueWebSocketToken(paired.sessionId);
+
+        if (allowed) {
+          const expected = {
+            sessionId: proxy.sessionId,
+            subject: SessionStore.REVERSE_PROXY_SESSION_SUBJECT,
+            method: "browser-session-cookie",
+            scopes: ["orchestration:read", "access:write"],
+          };
+          expect(yield* sessions.verify(proxy.token)).toMatchObject(expected);
+          expect(yield* sessions.verifyWebSocketToken(proxyTicket.token)).toMatchObject({
+            ...expected,
+            audience: "rpc",
+          });
+          expect(yield* sessions.revoke(proxy.sessionId)).toBe(true);
+          expect((yield* Effect.flip(sessions.verify(proxy.token)))._tag).toBe(
+            "SessionTokenRevokedError",
+          );
+          expect((yield* Effect.flip(sessions.verifyWebSocketToken(proxyTicket.token)))._tag).toBe(
+            "WebSocketSessionRevokedError",
+          );
+        } else {
+          expect(yield* Effect.flip(sessions.verify(proxy.token))).toMatchObject({
+            _tag: "UnknownSessionTokenError",
+            sessionId: proxy.sessionId,
+          });
+          expect(
+            yield* Effect.flip(sessions.verifyWebSocketToken(proxyTicket.token)),
+          ).toMatchObject({
+            _tag: "UnknownWebSocketSessionError",
+            sessionId: proxy.sessionId,
+          });
+        }
+        expect((yield* sessions.verify(paired.token)).sessionId).toBe(paired.sessionId);
+        expect((yield* sessions.verifyWebSocketToken(pairedTicket.token)).sessionId).toBe(
+          paired.sessionId,
+        );
+      }).pipe(Effect.provide(layerSessionStore({ mode, disablePairing }))),
+  );
+
   it.effect("carries a runtime-mode ceiling only on sessions issued with one", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore.SessionStore;

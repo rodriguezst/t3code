@@ -85,7 +85,11 @@ it.effect("refuses an auth policy the clients list leaves out", () =>
 it.effect("refuses unsafe-no-auth under any policy file, even one without limits", () =>
   Effect.gen(function* () {
     const error = yield* ManagedLimits.checkServerReachability(policy(), {
-      authPolicy: "unsafe-no-auth",
+      authPolicy: EnvironmentAuthPolicy.resolveServerAuthPolicy({
+        mode: "web",
+        host: undefined,
+        disablePairing: true,
+      }),
       host: undefined,
       tailscaleServeEnabled: false,
     }).pipe(Effect.flip);

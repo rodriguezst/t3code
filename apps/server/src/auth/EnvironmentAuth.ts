@@ -57,6 +57,7 @@ import {
   PEER_LINK_PAIRING_SUBJECT_PREFIX,
 } from "../persistence/AuthPairingLinks.ts";
 import { requestUrl } from "../requestUrl.ts";
+import { deriveAuthClientMetadata } from "./utils.ts";
 
 const DEFAULT_SESSION_SUBJECT = "cli-issued-session";
 export const INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT = "administrative-bootstrap";
@@ -506,6 +507,12 @@ export class EnvironmentAuth extends Context.Service<
     readonly getSessionState: (
       request: HttpServerRequest.HttpServerRequest,
     ) => Effect.Effect<AuthSessionState, ServerAuthInternalError>;
+    readonly bootstrapBrowserSession: (
+      request: HttpServerRequest.HttpServerRequest,
+    ) => Effect.Effect<
+      (BootstrapExchangeResult & { readonly sessionId: AuthSessionId }) | undefined,
+      ServerAuthInternalError
+    >;
     readonly createBrowserSession: (
       credential: string,
       requestMetadata: AuthClientMetadata,
@@ -976,6 +983,54 @@ export const make = Effect.gen(function* () {
       ),
       connectTrustLock.withPermits(1),
     );
+
+  const bootstrapBrowserSession: EnvironmentAuth["Service"]["bootstrapBrowserSession"] = Effect.fn(
+    "EnvironmentAuth.bootstrapBrowserSession",
+  )(function* (request) {
+    // Proxy login must not replace a failed API credential or bypass browser-origin checks.
+    if (
+      descriptor.policy !== "unsafe-no-auth" ||
+      !ManagedLimits.allowsAuthPolicy(managedPolicy, descriptor.policy) ||
+      request.headers.authorization !== undefined ||
+      request.headers.dpop !== undefined ||
+      !isBrowserOriginAllowed(request, trustedBrowserOrigins)
+    ) {
+      return undefined;
+    }
+    const revocationsAtStart = yield* Ref.get(otherSessionRevocations);
+    const credential = resolveRequestCredential(request);
+    if (credential) {
+      const existing = yield* sessions.verify(credential.token).pipe(
+        Effect.catchIf(SessionStore.isSessionCredentialInvalidError, () => Effect.undefined),
+        Effect.mapError((cause) => new ServerAuthSessionCredentialValidationError({ cause })),
+      );
+      // A valid cookie rejected for its audience or proof key is not a missing browser login.
+      if (existing !== undefined) return undefined;
+    }
+    return yield* issueUnlessOthersRevokedSince(
+      revocationsAtStart,
+      sessions
+        .issue({
+          method: "browser-session-cookie",
+          subject: SessionStore.REVERSE_PROXY_SESSION_SUBJECT,
+          scopes: AuthAdministrativeClientScopes,
+          client: { ...deriveAuthClientMetadata({ request }), label: "Reverse proxy browser" },
+        })
+        .pipe(
+          Effect.mapError((cause) => new ServerAuthAuthenticatedSessionIssueError({ cause })),
+          Effect.map((session) => ({
+            response: {
+              authenticated: true as const,
+              ...authScopeResponse(session.scopes),
+              sessionMethod: session.method,
+              expiresAt: DateTime.toUtc(session.expiresAt),
+            },
+            sessionId: session.sessionId,
+            sessionToken: session.token,
+          })),
+        ),
+    ).pipe(Effect.catchTags({ ServerAuthInvalidCredentialError: () => Effect.undefined }));
+  });
 
   const createBrowserSession: EnvironmentAuth["Service"]["createBrowserSession"] = Effect.fn(
     "EnvironmentAuth.createBrowserSession",
@@ -1769,6 +1824,7 @@ export const make = Effect.gen(function* () {
       return Effect.succeed(descriptor);
     }),
     getSessionState,
+    bootstrapBrowserSession,
     createBrowserSession,
     exchangeBootstrapCredentialForAccessToken,
     renewAccessToken,

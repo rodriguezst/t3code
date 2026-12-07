@@ -97,6 +97,7 @@ export class ServerConfig extends Context.Service<
     readonly devAuthToken?: Redacted.Redacted<string> | undefined;
     readonly devAllowedOrigins: ReadonlyArray<string>;
     readonly noBrowser: boolean;
+    readonly disablePairing?: boolean;
     readonly startupPresentation: StartupPresentation;
     readonly desktopBootstrapToken: string | undefined;
     readonly desktopBootstrapSecret?: string | undefined;
@@ -275,6 +276,7 @@ const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
     devUrl,
     devAllowedOrigins: [],
     noBrowser: false,
+    disablePairing: false,
     startupPresentation: "browser",
   });
 });

@@ -20,6 +20,10 @@ import * as NetAddress from "effect/net/NetAddress";
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 
+export const PAIRING_DISABLED_WARNING =
+  "WARNING: Pairing is disabled. Anyone who can reach this server can control it. " +
+  "Protect all routes and WebSocket upgrades with an authenticating reverse proxy.";
+
 export interface HeadlessServeAccessInfo {
   readonly connectionString: string;
   readonly token: string;
@@ -298,6 +302,15 @@ const issueHeadlessServeAccessInfo = Effect.fn("issueHeadlessServeAccessInfo")(f
 export const headlessServeOutput = Effect.fn("headlessServeOutput")(function* (options: {
   readonly serviceManaged: boolean;
 }) {
+  const config = yield* ServerConfig.ServerConfig;
+  if (config.mode === "web" && config.disablePairing) {
+    return [
+      "T3 Code server is ready.",
+      `Connection string: ${yield* resolveServeConnectionString}`,
+      PAIRING_DISABLED_WARNING,
+      "",
+    ].join("\n");
+  }
   if (!options.serviceManaged) {
     return formatHeadlessServeOutput(yield* issueHeadlessServeAccessInfo());
   }
