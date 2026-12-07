@@ -7,11 +7,20 @@ import { HttpServer } from "effect/unstable/http";
 import { ServerConfig } from "./config.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 
-export interface HeadlessServeAccessInfo {
-  readonly connectionString: string;
-  readonly token: string;
-  readonly pairingUrl: string;
-}
+export type HeadlessServeAccessInfo =
+  | {
+      readonly connectionString: string;
+      readonly token: string;
+      readonly pairingUrl: string;
+    }
+  | {
+      readonly connectionString: string;
+      readonly pairingDisabled: true;
+    };
+
+export const PAIRING_DISABLED_WARNING =
+  "WARNING: Pairing is disabled. Anyone who can reach this server can control it. " +
+  "Protect all routes and WebSocket upgrades with an authenticating reverse proxy.";
 
 type NetworkInterfacesMap = ReturnType<typeof NodeOS.networkInterfaces>;
 
@@ -123,11 +132,15 @@ export const formatHeadlessServeOutput = (accessInfo: HeadlessServeAccessInfo): 
   [
     "T3 Code server is ready.",
     `Connection string: ${accessInfo.connectionString}`,
-    `Token: ${accessInfo.token}`,
-    `Pairing URL: ${accessInfo.pairingUrl}`,
-    "",
-    renderTerminalQrCode(accessInfo.pairingUrl),
-    "",
+    ...("pairingDisabled" in accessInfo
+      ? [PAIRING_DISABLED_WARNING, ""]
+      : [
+          `Token: ${accessInfo.token}`,
+          `Pairing URL: ${accessInfo.pairingUrl}`,
+          "",
+          renderTerminalQrCode(accessInfo.pairingUrl),
+          "",
+        ]),
   ].join("\n");
 
 export const issueHeadlessServeAccessInfo = Effect.fn("issueHeadlessServeAccessInfo")(function* () {
@@ -138,6 +151,9 @@ export const issueHeadlessServeAccessInfo = Effect.fn("issueHeadlessServeAccessI
     serverConfig.host,
     resolveListeningPort(httpServer.address, serverConfig.port),
   );
+  if (serverConfig.mode === "web" && serverConfig.disablePairing) {
+    return { connectionString, pairingDisabled: true } satisfies HeadlessServeAccessInfo;
+  }
   const issued = yield* serverAuth.issueStartupPairingCredential();
 
   return {

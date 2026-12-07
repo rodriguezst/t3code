@@ -278,6 +278,72 @@ it.layer(NodeServices.layer)("SessionStore.layer", (it) => {
       expect(verified.expiresAt?.toString()).toBe(issued.expiresAt.toString());
     }).pipe(Effect.provide(makeSessionStoreLayer())),
   );
+  it.effect.each([
+    { mode: "web" },
+    { mode: "web", disablePairing: false },
+    { mode: "desktop", disablePairing: true },
+  ] as const)(
+    "rejects reverse-proxy sessions and tickets outside enabled web mode (%j)",
+    (config) =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+        const reverseProxy = yield* sessions.issue({
+          method: "browser-session-cookie",
+          subject: SessionStore.REVERSE_PROXY_SESSION_SUBJECT,
+        });
+        const reverseProxyTicket = yield* sessions.issueWebSocketToken(reverseProxy.sessionId);
+        const paired = yield* sessions.issue({ subject: "one-time-token" });
+        const pairedTicket = yield* sessions.issueWebSocketToken(paired.sessionId);
+
+        expect(yield* Effect.flip(sessions.verify(reverseProxy.token))).toMatchObject({
+          _tag: "UnknownSessionTokenError",
+          sessionId: reverseProxy.sessionId,
+        });
+        expect(
+          yield* Effect.flip(sessions.verifyWebSocketToken(reverseProxyTicket.token)),
+        ).toMatchObject({
+          _tag: "UnknownWebSocketSessionError",
+          sessionId: reverseProxy.sessionId,
+        });
+        expect((yield* sessions.verify(paired.token)).sessionId).toBe(paired.sessionId);
+        expect((yield* sessions.verifyWebSocketToken(pairedTicket.token)).sessionId).toBe(
+          paired.sessionId,
+        );
+      }).pipe(Effect.provide(makeSessionStoreLayer(config))),
+  );
+
+  it.effect(
+    "verifies and revokes reverse-proxy sessions and tickets while pairing is disabled",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+        const issued = yield* sessions.issue({
+          method: "browser-session-cookie",
+          subject: SessionStore.REVERSE_PROXY_SESSION_SUBJECT,
+          scopes: ["orchestration:read", "access:write"],
+        });
+        const ticket = yield* sessions.issueWebSocketToken(issued.sessionId);
+        const expected = {
+          sessionId: issued.sessionId,
+          method: "browser-session-cookie",
+          subject: SessionStore.REVERSE_PROXY_SESSION_SUBJECT,
+          scopes: ["orchestration:read", "access:write"],
+        };
+
+        expect(yield* sessions.verify(issued.token)).toMatchObject(expected);
+        expect(yield* sessions.verifyWebSocketToken(ticket.token)).toMatchObject(expected);
+        expect(yield* sessions.revoke(issued.sessionId)).toBe(true);
+        expect(yield* Effect.flip(sessions.verify(issued.token))).toMatchObject({
+          _tag: "SessionTokenRevokedError",
+          sessionId: issued.sessionId,
+        });
+        expect(yield* Effect.flip(sessions.verifyWebSocketToken(ticket.token))).toMatchObject({
+          _tag: "WebSocketSessionRevokedError",
+          sessionId: issued.sessionId,
+        });
+      }).pipe(Effect.provide(makeSessionStoreLayer({ mode: "web", disablePairing: true }))),
+  );
+
   it.effect("rejects malformed session tokens", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore.SessionStore;

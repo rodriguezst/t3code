@@ -29,6 +29,29 @@ const makeEnvironmentAuthPolicyLayer = (
   );
 
 it.layer(NodeServices.layer)("EnvironmentAuthPolicy.layer", (it) => {
+  it.effect("advertises no pairing bootstrap only for explicitly opted-in web servers", () =>
+    Effect.gen(function* () {
+      const policy = yield* EnvironmentAuthPolicy.EnvironmentAuthPolicy;
+      expect(yield* policy.getDescriptor()).toMatchObject({
+        policy: "unsafe-no-auth",
+        bootstrapMethods: [],
+        sessionMethods: ["browser-session-cookie", "bearer-access-token", "dpop-access-token"],
+      });
+    }).pipe(Effect.provide(makeEnvironmentAuthPolicyLayer({ disablePairing: true }))),
+  );
+
+  it.effect("keeps desktop pairing even when disablePairing is set", () =>
+    Effect.gen(function* () {
+      const policy = yield* EnvironmentAuthPolicy.EnvironmentAuthPolicy;
+      expect(yield* policy.getDescriptor()).toMatchObject({
+        policy: "desktop-managed-local",
+        bootstrapMethods: ["desktop-bootstrap"],
+      });
+    }).pipe(
+      Effect.provide(makeEnvironmentAuthPolicyLayer({ mode: "desktop", disablePairing: true })),
+    ),
+  );
+
   it.effect("uses desktop-managed-local policy for desktop mode", () =>
     Effect.gen(function* () {
       const policy = yield* EnvironmentAuthPolicy.EnvironmentAuthPolicy;

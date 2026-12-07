@@ -309,7 +309,10 @@ function isTransientBootstrapError(error: unknown): boolean {
 
 async function bootstrapServerAuth(urlCredential: string | null): Promise<ServerAuthGateState> {
   const currentSession = await fetchSessionState();
-  if (currentSession.authenticated && !urlCredential) {
+  if (
+    currentSession.authenticated &&
+    (!urlCredential || currentSession.auth.policy === "unsafe-no-auth")
+  ) {
     return { status: "authenticated" };
   }
 

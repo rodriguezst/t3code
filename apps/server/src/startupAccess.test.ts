@@ -65,6 +65,19 @@ it("renders terminal QR codes as a multi-line unicode block grid", () => {
   assert.isTrue(qrCode.split("\n").length > 10);
 });
 
+it("warns about pairing-free access without printing a token or pairing QR code", () => {
+  const output = formatHeadlessServeOutput({
+    connectionString: "http://127.0.0.1:3773",
+    pairingDisabled: true,
+  });
+  expect(output).toContain("Connection string: http://127.0.0.1:3773");
+  expect(output).toContain("WARNING: Pairing is disabled.");
+  expect(output).toContain("authenticating reverse proxy");
+  expect(output).not.toContain("Token:");
+  expect(output).not.toContain("Pairing URL:");
+  expect(output).not.toMatch(/[█▀▄]/);
+});
+
 it("formats headless serve output with the connection string, token, pairing url, and qr code", () => {
   const output = formatHeadlessServeOutput({
     connectionString: "http://192.168.1.42:3773",

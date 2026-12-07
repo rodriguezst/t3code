@@ -737,8 +737,20 @@ export const make = Effect.gen(function* () {
         Effect.withSpan("EnvironmentAuth.createBrowserSession"),
       );
     }
-    return bootstrapCredentials.consume(credential).pipe(
-      Effect.mapError(toBootstrapExchangeError),
+    // The authenticating reverse proxy is the trust boundary in this mode.
+    const grantEffect = Effect.gen(function* () {
+      if (descriptor.policy === "unsafe-no-auth") {
+        return {
+          subject: SessionStore.REVERSE_PROXY_SESSION_SUBJECT,
+          scopes: AuthAdministrativeScopes,
+          label: "Reverse proxy browser",
+        };
+      }
+      return yield* bootstrapCredentials
+        .consume(credential)
+        .pipe(Effect.mapError(toBootstrapExchangeError));
+    });
+    return grantEffect.pipe(
       Effect.flatMap((grant) =>
         sessions
           .issue({

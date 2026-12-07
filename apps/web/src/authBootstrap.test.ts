@@ -522,6 +522,38 @@ describe("resolveInitialServerAuthGateState", () => {
     expect(testWindow.location.hash).toBe("");
   });
 
+  it.each(["#token=stale-token", "?token=stale-token"])(
+    "ignores a stale URL token when pairing is disabled (%s)",
+    async (tokenSuffix) => {
+      const testApi = await installAuthApi({
+        session: () =>
+          authenticatedSession({
+            ...LOOPBACK_AUTH,
+            policy: "unsafe-no-auth",
+            bootstrapMethods: [],
+          }),
+        browserSession: () =>
+          Effect.fail(
+            new EnvironmentAuthInvalidError({
+              code: "auth_invalid",
+              reason: "invalid_credential",
+              traceId: "trace-stale-url-credential",
+            }),
+          ),
+      });
+      const testWindow = installTestBrowser(`http://localhost/pair${tokenSuffix}`);
+      const { resolveInitialServerAuthGateState } = await import("./environments/primary");
+
+      await expect(resolveInitialServerAuthGateState()).resolves.toEqual({
+        status: "authenticated",
+      });
+      expect(testApi.calls.session).toBe(1);
+      expect(testApi.calls.browserSession).toEqual([]);
+      expect(testWindow.location.hash).toBe("");
+      expect(testWindow.location.search).toBe("");
+    },
+  );
+
   it("exchanges an explicit pair link after caching an authenticated state", async () => {
     const testApi = await installAuthApi({
       session: () => authenticatedSession(LOOPBACK_AUTH),

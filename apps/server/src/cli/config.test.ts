@@ -229,6 +229,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         devUrl: new URL("http://127.0.0.1:5173"),
         devAllowedOrigins: ["https://host.example.ts.net", "https://phone.example.ts.net"],
         noBrowser: true,
+        disablePairing: false,
         startupPresentation: "browser",
         desktopBootstrapToken: undefined,
         autoBootstrapProjectFromCwd: false,
@@ -299,6 +300,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         staticDir: undefined,
         devUrl: new URL("http://127.0.0.1:4173"),
         noBrowser: true,
+        disablePairing: false,
         startupPresentation: "browser",
         desktopBootstrapToken: undefined,
         autoBootstrapProjectFromCwd: true,
@@ -372,6 +374,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         staticDir: undefined,
         devUrl: new URL("http://127.0.0.1:4173"),
         noBrowser: false,
+        disablePairing: false,
         startupPresentation: "browser",
         desktopBootstrapToken: "desktop-bootstrap-token",
         autoBootstrapProjectFromCwd: false,
@@ -452,6 +455,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         staticDir: resolved.staticDir,
         devUrl: undefined,
         noBrowser: true,
+        disablePairing: false,
         startupPresentation: "browser",
         desktopBootstrapToken: "desktop-token",
         desktopTelemetryFd: 4,
@@ -584,6 +588,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         staticDir: undefined,
         devUrl: new URL("http://127.0.0.1:4173"),
         noBrowser: true,
+        disablePairing: false,
         startupPresentation: "browser",
         desktopBootstrapToken: "desktop-token",
         autoBootstrapProjectFromCwd: true,
@@ -656,6 +661,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         staticDir: resolved.staticDir,
         devUrl: undefined,
         noBrowser: true,
+        disablePairing: false,
         startupPresentation: "browser",
         desktopBootstrapToken: undefined,
         autoBootstrapProjectFromCwd: false,
@@ -822,6 +828,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         staticDir: resolved.staticDir,
         devUrl: undefined,
         noBrowser: true,
+        disablePairing: false,
         startupPresentation: "headless",
         desktopBootstrapToken: undefined,
         autoBootstrapProjectFromCwd: false,
@@ -1012,6 +1019,72 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     tailscaleServeEnabled: Option.none<boolean>(),
     tailscaleServePort: Option.none<number>(),
   });
+
+  it.effect.each([
+    { name: "defaults to pairing enabled", flag: undefined, env: undefined, expected: false },
+    { name: "accepts a true CLI flag", flag: true, env: undefined, expected: true },
+    { name: "accepts a false CLI flag", flag: false, env: undefined, expected: false },
+    { name: "accepts a true environment value", flag: undefined, env: "true", expected: true },
+    { name: "accepts a false environment value", flag: undefined, env: "false", expected: false },
+    { name: "lets CLI false override environment true", flag: false, env: "true", expected: false },
+    { name: "lets CLI true override environment false", flag: true, env: "false", expected: true },
+  ])("disablePairing $name", ({ flag, env, expected }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-disable-pairing-" });
+      const resolved = yield* resolveServerConfig(
+        {
+          ...minimalWebFlags(baseDir),
+          mode: Option.none(),
+          disablePairing: Option.fromUndefinedOr(flag),
+        },
+        Option.none(),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({
+                env: env === undefined ? {} : { T3CODE_DISABLE_PAIRING: env },
+              }),
+            ),
+            NetService.layer,
+          ),
+        ),
+      );
+
+      expect(resolved.mode).toBe("web");
+      expect(resolved.disablePairing).toBe(expected);
+    }),
+  );
+
+  it.effect.each([
+    { name: "environment opt-out", flag: undefined },
+    { name: "CLI and environment opt-outs", flag: true },
+  ])("keeps desktop pairing enabled despite $name", ({ flag }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-desktop-pairing-" });
+      const resolved = yield* resolveServerConfig(
+        {
+          ...minimalWebFlags(baseDir),
+          mode: Option.some("desktop"),
+          disablePairing: Option.fromUndefinedOr(flag),
+        },
+        Option.none(),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({ env: { T3CODE_DISABLE_PAIRING: "true" } }),
+            ),
+            NetService.layer,
+          ),
+        ),
+      );
+
+      expect(resolved.disablePairing).toBe(false);
+    }),
+  );
 
   it.effect(
     "resolves each signal's endpoint through T3CODE_OTLP_*_URL, an OTEL endpoint, the bootstrap envelope, and persisted Settings, in that order",

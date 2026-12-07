@@ -55,6 +55,7 @@ import {
   formatHostForUrl,
   isWildcardHost,
   issueHeadlessServeAccessInfo,
+  PAIRING_DISABLED_WARNING,
 } from "./startupAccess.ts";
 
 export class ServerRuntimeStartupError extends Schema.TaggedError<ServerRuntimeStartupError>()(
@@ -313,7 +314,7 @@ const resolveStartupBrowserTarget = Effect.gen(function* () {
       ? `http://${formatHostForUrl(serverConfig.host)}:${serverConfig.port}`
       : localUrl;
   const baseTarget = serverConfig.devUrl?.toString() ?? bindUrl;
-  return serverConfig.mode === "desktop"
+  return serverConfig.mode === "desktop" || serverConfig.disablePairing
     ? baseTarget
     : yield* serverAuth.issueStartupPairingUrl(baseTarget);
 });
@@ -1027,9 +1028,15 @@ export const make = (options?: StartupOptions) =>
           } else {
             const startupBrowserTarget = yield* resolveStartupBrowserTarget;
             if (serverConfig.mode !== "desktop") {
-              yield* Effect.logInfo(
-                "Authentication required. Open T3 Code using the pairing URL.",
-              ).pipe(Effect.annotateLogs({ pairingUrl: startupBrowserTarget }));
+              if (serverConfig.disablePairing) {
+                yield* Effect.logWarning(PAIRING_DISABLED_WARNING).pipe(
+                  Effect.annotateLogs({ url: startupBrowserTarget }),
+                );
+              } else {
+                yield* Effect.logInfo(
+                  "Authentication required. Open T3 Code using the pairing URL.",
+                ).pipe(Effect.annotateLogs({ pairingUrl: startupBrowserTarget }));
+              }
             }
             yield* runStartupPhase("browser.open", maybeOpenBrowser(startupBrowserTarget));
           }

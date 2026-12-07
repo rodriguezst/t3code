@@ -6,6 +6,10 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
+import { HttpServer } from "effect/unstable/http";
+import * as NetAddress from "effect/unstable/net/NetAddress";
+import { issueHeadlessServeAccessInfo } from "../startupAccess.ts";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -42,7 +46,7 @@ const makeEnvironmentAuthLayer = (overrides?: Partial<ServerConfig.ServerConfig[
     Layer.provideMerge(SqlitePersistenceMemory),
     Layer.provide(ServerSecretStore.layer),
     Layer.provide(ServerEnvironment.identityLayer),
-    Layer.provide(makeServerConfigLayer(overrides)),
+    Layer.provideMerge(makeServerConfigLayer(overrides)),
   );
 
 const makeCookieRequest = (
@@ -78,6 +82,50 @@ const requestMetadata = {
 };
 
 it.layer(NodeServices.layer)("EnvironmentAuth.layer", (it) => {
+  it.effect(
+    "creates pairing-free browser sessions that authenticate HTTP and WebSocket requests",
+    () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const sessions = yield* SessionStore.SessionStore;
+        const exchange = yield* serverAuth.createBrowserSession("", requestMetadata);
+        const request = HttpServerRequest.fromWeb(
+          new Request("http://localhost/ws", {
+            headers: { cookie: `${sessions.cookieName}=${exchange.sessionToken}` },
+          }),
+        );
+        const authenticated = yield* serverAuth.authenticateHttpRequest(request);
+        expect(authenticated.subject).toBe(SessionStore.REVERSE_PROXY_SESSION_SUBJECT);
+        expect(authenticated.scopes).toEqual(AuthAdministrativeScopes);
+        expect(yield* serverAuth.authenticateWebSocketUpgrade(request)).toEqual(authenticated);
+        const ticket = yield* serverAuth.issueWebSocketTicket(authenticated);
+        const ticketRequest = HttpServerRequest.fromWeb(
+          new Request(`http://localhost/ws?wsTicket=${encodeURIComponent(ticket.ticket)}`),
+        );
+        expect(yield* serverAuth.authenticateWebSocketUpgrade(ticketRequest)).toEqual(
+          authenticated,
+        );
+        expect(yield* serverAuth.listPairingLinks()).toEqual([]);
+      }).pipe(Effect.provide(makeEnvironmentAuthLayer({ disablePairing: true }))),
+  );
+
+  it.effect("does not mint startup pairing credentials in pairing-free headless mode", () =>
+    Effect.gen(function* () {
+      const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+      expect(yield* issueHeadlessServeAccessInfo()).toEqual({
+        connectionString: "http://localhost:4123",
+        pairingDisabled: true,
+      });
+      expect(yield* serverAuth.listPairingLinks()).toEqual([]);
+    }).pipe(
+      Effect.provideService(HttpServer.HttpServer, {
+        address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 4123),
+        serve: (() => Effect.void) as HttpServer.HttpServer["Service"]["serve"],
+      }),
+      Effect.provide(makeEnvironmentAuthLayer({ disablePairing: true })),
+    ),
+  );
+
   it.effect("uses the reusable dev cookie without overriding a normal scoped cookie", () =>
     Effect.gen(function* () {
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;

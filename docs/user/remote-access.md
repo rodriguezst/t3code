@@ -118,6 +118,35 @@ For a plain HTTP LAN endpoint, use the direct pairing URL in a browser that can
 open it, or pair from the desktop app. On mobile, an IP address entered without a
 scheme uses HTTP, so include `https://` when your server uses HTTPS.
 
+## Deploy behind an authenticating reverse proxy
+
+If your reverse proxy handles authentication, you can opt out of T3 Code device
+pairing for a command-line host:
+
+```bash
+t3 serve --host 127.0.0.1 --disable-pairing
+```
+
+Or configure the environment variable:
+
+```bash
+T3CODE_DISABLE_PAIRING=true t3 serve --host 127.0.0.1
+```
+
+Pairing stays enabled by default. CLI flags override the environment variable,
+including `--disable-pairing false`. This option applies only to web mode; desktop
+hosts always keep pairing enabled.
+
+**The proxy must authenticate every path, including WebSocket upgrades, and the
+backend must not be directly accessible.** Keep the backend on loopback or a
+private network reachable only by the proxy. Anyone admitted by the proxy has
+access to the same environment; this does not provide multi-user isolation. Avoid
+T3 Connect, tunnels, or port forwarding that bypass the authenticating proxy.
+
+To restore pairing, remove the flag and unset `T3CODE_DISABLE_PAIRING` (or set it
+to `false`), then restart the server. Sessions automatically issued while pairing
+was disabled become invalid; pair those devices normally to reconnect.
+
 ## Desktop-managed SSH
 
 In the desktop app, open **Settings → Connections → Add environment**, choose

@@ -242,6 +242,23 @@ export const authHttpApiLayer = HttpApiBuilder.group(
             yield* annotateEnvironmentRequest(args.endpoint.name);
             const request = yield* HttpServerRequest.HttpServerRequest;
             const result = yield* serverAuth.getSessionState(request);
+            if (!result.authenticated && result.auth.policy === "unsafe-no-auth") {
+              const session = yield* serverAuth
+                .createBrowserSession("", deriveAuthClientMetadata({ request }))
+                .pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new EnvironmentAuth.ServerAuthAuthenticatedSessionIssueError({ cause }),
+                  ),
+                );
+              yield* appendSessionCookie(
+                sessions.cookieName,
+                session.sessionToken,
+                session.response.expiresAt,
+              );
+              yield* appendCredentialResponseHeaders;
+              return { ...session.response, auth: result.auth };
+            }
             const credential = EnvironmentAuth.selectRequestCredential(
               request,
               sessions.cookieName,
